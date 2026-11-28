@@ -8,7 +8,7 @@
 - 五种渠道分开记：官服、华为、vivo、oppo、其他渠道
 - 纯静态网页，不需要登录、不需要注册、不需要装任何东西
 
-在线访问：`[https://你的用户名.github.io/manor-price-ledger/](https://umr3332005.github.io/manor-price-ledger---/)`（把这里换成你自己的仓库地址）
+在线访问：https://umr3332005.github.io/manor-price-ledger---/
 
 ---
 
