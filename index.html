@@ -325,6 +325,65 @@ window.EMBEDDED_RECORDS = [{"id":"0f1770fe-9760-4364-a94c-f109d1260860","skinId"
     var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="640" viewBox="0 0 480 640"><rect width="480" height="640" fill="#172920"/><rect x="24" y="24" width="432" height="592" fill="none" stroke="#c7a96b" stroke-width="2"/><circle cx="240" cy="270" r="90" fill="none" stroke="#806f4d"/><text x="240" y="305" text-anchor="middle" font-size="112" font-family="serif" fill="#e1ca94">' + escapeHTML(initial) + '</text><text x="240" y="450" text-anchor="middle" font-size="25" font-family="sans-serif" fill="#bdb39e">暂无卡面 · 点击卡片按钮补图</text></svg>';
     return 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(svg);
   }
+  function normalizeSkinName(value) {
+    var text = String(value || '').toLowerCase().replace(/[\uff01-\uff5e]/g, function (ch) { return String.fromCharCode(ch.charCodeAt(0) - 0xfee0); });
+    return text.replace(/[\s\u3000·・\-—_:：'"“”‘’()（）\[\]【】。.、,，~～!！?？|/]/g, '');
+  }
+  function mergeDuplicateSkins() {
+    var groups = new Map();
+    allSkins().forEach(function (skin) {
+      var key = normalizeSkinName(skin.name);
+      if (!key) return;
+      var list = groups.get(key) || [];
+      list.push(skin);
+      groups.set(key, list);
+    });
+    var changed = false;
+    groups.forEach(function (list) {
+      if (list.length < 2) return;
+      var buckets = new Map();
+      list.forEach(function (skin) {
+        var bucketKey = normalizeSkinName(skin.character) || '*';
+        var bucket = buckets.get(bucketKey) || [];
+        bucket.push(skin);
+        buckets.set(bucketKey, bucket);
+      });
+      buckets.forEach(function (bucket) {
+        if (bucket.length < 2) return;
+        var keep = bucket.slice().sort(function (a, b) {
+          if (!!a.preset !== !!b.preset) return a.preset ? -1 : 1;
+          var imageA = normalizeSkinImage(a.image) ? 1 : 0, imageB = normalizeSkinImage(b.image) ? 1 : 0;
+          if (imageA !== imageB) return imageB - imageA;
+          return String(a.createdAt || '') < String(b.createdAt || '') ? -1 : 1;
+        })[0];
+        bucket.forEach(function (skin) {
+          if (skin.id === keep.id) return;
+          if (!normalizeSkinImage(keep.image) && normalizeSkinImage(skin.image)) {
+            if (keep.preset) state.imageOverrides[keep.id] = normalizeSkinImage(skin.image);
+            else {
+              var live = state.skins.filter(function (item) { return item.id === keep.id; })[0];
+              if (live) live.image = normalizeSkinImage(skin.image);
+            }
+          }
+          skinAliases[skin.id] = keep.id;
+          var index = state.skins.map(function (item) { return item.id; }).indexOf(skin.id);
+          if (index >= 0) state.skins.splice(index, 1);
+          changed = true;
+        });
+      });
+    });
+    if (!changed) return false;
+    var recordMap = new Map();
+    state.records.forEach(function (record) {
+      record.skinId = skinAliases[record.skinId] || record.skinId;
+      var key = record.skinId + '_' + record.channel + '_' + record.date;
+      var existing = recordMap.get(key);
+      if (!existing) { recordMap.set(key, record); return; }
+      if (stampTime(existing.updatedAt) < stampTime(record.updatedAt)) recordMap.set(key, record);
+    });
+    state.records = Array.from(recordMap.values());
+    return true;
+  }
   function normalizeChannel(value) { return CHANNELS.indexOf(value) >= 0 ? value : '其他渠道'; }
   function formatMoney(value) { return '¥' + money.format(Number(value)); }
   function allSkins() {
@@ -622,6 +681,7 @@ window.EMBEDDED_RECORDS = [{"id":"0f1770fe-9760-4364-a94c-f109d1260860","skinId"
     }
     state.records = Array.from(map.values());
     markOfficialFromEmbedded();
+    mergeDuplicateSkins();
     state.remoteVersion = String(payload.version || '');
     state.remoteUpdatedAt = String(payload.updatedAt || '');
     state.remoteCount = payload.records.length;
@@ -1363,6 +1423,30 @@ window.EMBEDDED_RECORDS = [{"id":"0f1770fe-9760-4364-a94c-f109d1260860","skinId"
   function validateBackup(data) {
     if (!data || !Array.isArray(data.skins) || !Array.isArray(data.records)) throw new Error('存档结构不正确');
     if (data.skins.length > 5000 || data.records.length > 100000) throw new Error('存档条目超出单页工具可处理范围');
+    var nameIndex = new Map();
+    allSkins().forEach(function (skin) {
+      var key = normalizeSkinName(skin.name);
+      if (!key) return;
+      var list = nameIndex.get(key) || [];
+      list.push({ id: skin.id, character: skin.character });
+      nameIndex.set(key, list);
+    });
+    data.skins.forEach(function (source) {
+      if (!source || typeof source.id !== 'string' || !source.id || typeof source.name !== 'string') return;
+      var key = normalizeSkinName(source.name);
+      if (!key) return;
+      var list = nameIndex.get(key) || [];
+      var character = normalizeSkinName(source.character);
+      var match = null;
+      list.forEach(function (item) {
+        if (match) return;
+        var other = normalizeSkinName(item.character);
+        if (!character || !other || character === other) match = item;
+      });
+      if (match) { if (match.id !== source.id) skinAliases[source.id] = match.id; return; }
+      list.push({ id: source.id, character: source.character });
+      nameIndex.set(key, list);
+    });
     var presetIds = new Set(presets.map(function (s) { return s.id; }));
     var skins = data.skins.filter(function (s) { return s && !presetIds.has(s.id) && !skinAliases[s.id]; }).map(function (s) {
       if (!s || typeof s.id !== 'string' || !s.id || typeof s.name !== 'string' || !s.name.trim() || !validImage(s.image || '')) throw new Error('存档中含无效皮肤或图片');
@@ -1413,11 +1497,14 @@ window.EMBEDDED_RECORDS = [{"id":"0f1770fe-9760-4364-a94c-f109d1260860","skinId"
         state.records = Array.from(recordMap.values());
         state.imageOverrides = Object.assign({}, state.imageOverrides, imported.imageOverrides);
       }
+      var skinsBefore = allSkins().length;
+      var duplicateMerged = mergeDuplicateSkins();
       var items = allSkins();
       state.selectedSkinId = items[0] ? items[0].id : '';
       state.chartSkinId = state.selectedSkinId;
       state.chartChannel = 'all';
       await persist(replaceStoredData, mode === 'replace' ? '存档已覆盖导入' : '存档已合并导入');
+      if (duplicateMerged && items.length < skinsBefore) showToast('已自动合并 ' + (skinsBefore - items.length) + ' 个同名重复皮肤');
       renderAll();
     } catch (error) {
       state.skins = oldSkins;
@@ -1449,7 +1536,7 @@ window.EMBEDDED_RECORDS = [{"id":"0f1770fe-9760-4364-a94c-f109d1260860","skinId"
       state.remoteVersion = data.remoteVersion || '';
       state.remoteUpdatedAt = data.remoteUpdatedAt || '';
       await seedEmbeddedData();
-      if (markOfficialFromEmbedded()) await persist(replaceStoredData, '已更新官方价标记');
+      if (markOfficialFromEmbedded() || mergeDuplicateSkins()) await persist(replaceStoredData, '已整理重复皮肤');
       await syncRemoteData(false);
       var items = allSkins();
       state.selectedSkinId = items[0] ? items[0].id : '';
